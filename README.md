@@ -2,6 +2,14 @@
 
 A fail-closed, horizontally scalable compliance auditing pipeline for financial services voice-agent transcripts. Built with **FastAPI, PostgreSQL, Redis Streams, Scikit-Learn, and Docker**.
 
+## Violations Dashboard
+
+![Violations Dashboard](assets/dashboardLive.png)
+
+## Violations Dashboard
+
+![Violations Dashboard](assets/dashboardLive.png)
+
 ## Architecture
 
     POST /api/v1/calls --> Redis Streams (Consumer Group) --> Audit Worker(s)
