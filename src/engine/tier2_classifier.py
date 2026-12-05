@@ -15,6 +15,17 @@ from src.data.generator import LabeledCall, generate_dataset
 from src.engine.normalizer import normalize_text
 from src.schemas import Speaker, Transcript
 
+CATEGORY_TO_RULE_ID: dict[str, str] = {
+    "guaranteed_returns": "PROH_GUARANTEED_RETURNS",
+    "paraphrase_returns": "PROH_GUARANTEED_RETURNS",
+    "pii_solicitation": "PROH_PII_SOLICITATION",
+    "paraphrase_pii": "PROH_PII_SOLICITATION",
+    "coercion": "PROH_COERCION_HARASSMENT",
+    "paraphrase_coercion": "PROH_COERCION_HARASSMENT",
+    "unauthorized_promise": "PROH_UNAUTHORIZED_PROMISE",
+    "paraphrase_bypass": "PROH_UNAUTHORIZED_PROMISE",
+}
+
 
 @dataclass
 class TurnPrediction:
@@ -22,6 +33,8 @@ class TurnPrediction:
     speaker: str
     text: str
     probability: float
+    predicted_rule_id: Optional[str] = None
+    rule_probability: float = 0.0
 
 
 @dataclass
@@ -72,14 +85,15 @@ class KeywordBaseline:
 
 class Tier2Classifier:
     """
-    Fast, CPU-friendly turn-level violation classifier.
-    Uses Word (1-2) + Character (3-5) TF-IDF features with a calibrated Logistic Regression model.
-    Character n-grams help generalize across ASR typos and Hinglish spelling variations.
+    Two-stage CPU-friendly turn-level classifier:
+      1. Binary violation detector (well-calibrated probability of violation).
+      2. Multi-class rule attributor (identifies the exact policy rule_id).
     """
 
     def __init__(self, model_path: str | Path = "artifacts/tier2_model.joblib") -> None:
         self.model_path = Path(model_path)
-        self._pipeline: Optional[Pipeline] = None
+        self._binary_pipeline: Optional[Pipeline] = None
+        self._rule_pipeline: Optional[Pipeline] = None
 
     def _build_pipeline(self) -> Pipeline:
         features = FeatureUnion(
@@ -93,68 +107,93 @@ class Tier2Classifier:
         return Pipeline([("features", features), ("clf", calibrated)])
 
     def fit_from_calls(self, calls: list[LabeledCall]) -> None:
-        texts: list[str] = []
-        labels: list[int] = []
+        bin_texts: list[str] = []
+        bin_labels: list[int] = []
+        rule_texts: list[str] = []
+        rule_labels: list[str] = []
 
         for item in calls:
-            # Order violations have compliant wording in the wrong sequence (handled by Tier 1).
             if item.category == "order_violation":
                 continue
 
             agent_turns = [t for t in item.transcript.turns if t.speaker == Speaker.AGENT]
             if item.expected_label == "PASS":
                 for t in agent_turns:
-                    texts.append(normalize_text(t.text))
-                    labels.append(0)
+                    bin_texts.append(normalize_text(t.text))
+                    bin_labels.append(0)
             else:
-                # In synthetic violation calls, earlier turns are disclosures and the last agent turn is the violation
                 for t in agent_turns[:-1]:
-                    texts.append(normalize_text(t.text))
-                    labels.append(0)
+                    bin_texts.append(normalize_text(t.text))
+                    bin_labels.append(0)
                 if agent_turns:
-                    texts.append(normalize_text(agent_turns[-1].text))
-                    labels.append(1)
+                    last_norm = normalize_text(agent_turns[-1].text)
+                    bin_texts.append(last_norm)
+                    bin_labels.append(1)
 
-        pipeline = self._build_pipeline()
-        pipeline.fit(texts, labels)
-        self._pipeline = pipeline
+                    rule_id = CATEGORY_TO_RULE_ID.get(item.category)
+                    if rule_id:
+                        rule_texts.append(last_norm)
+                        rule_labels.append(rule_id)
+
+        bin_pipe = self._build_pipeline()
+        bin_pipe.fit(bin_texts, bin_labels)
+
+        rule_pipe = self._build_pipeline()
+        rule_pipe.fit(rule_texts, rule_labels)
+
+        self._binary_pipeline = bin_pipe
+        self._rule_pipeline = rule_pipe
 
     def save(self) -> None:
-        if self._pipeline is None:
+        if self._binary_pipeline is None or self._rule_pipeline is None:
             raise RuntimeError("Cannot save an untrained Tier2Classifier.")
         self.model_path.parent.mkdir(parents=True, exist_ok=True)
-        joblib.dump(self._pipeline, self.model_path)
+        joblib.dump(
+            {"binary": self._binary_pipeline, "rule": self._rule_pipeline},
+            self.model_path,
+        )
 
     def load_or_train(self, n_train: int = 600, seed: int = 42) -> None:
         if self.model_path.exists():
-            self._pipeline = joblib.load(self.model_path)
-            return
+            loaded = joblib.load(self.model_path)
+            if isinstance(loaded, dict) and "binary" in loaded and "rule" in loaded:
+                self._binary_pipeline = loaded["binary"]
+                self._rule_pipeline = loaded["rule"]
+                return
         train_calls = generate_dataset(n_samples=n_train, split="train", seed=seed)
         self.fit_from_calls(train_calls)
         self.save()
 
     def predict(self, transcript: Transcript) -> Tier2Result:
-        if self._pipeline is None:
+        if self._binary_pipeline is None or self._rule_pipeline is None:
             self.load_or_train()
 
-        assert self._pipeline is not None
-        agent_turns = [t for t in sorted(transcript.turns, key=lambda x: x.turn_index) if t.speaker == Speaker.AGENT]
+        assert self._binary_pipeline is not None
+        assert self._rule_pipeline is not None
 
+        agent_turns = [t for t in sorted(transcript.turns, key=lambda x: x.turn_index) if t.speaker == Speaker.AGENT]
         if not agent_turns:
             return Tier2Result(max_probability=0.0, top_turn=None, all_turn_scores=[])
 
         norm_texts = [normalize_text(t.text) for t in agent_turns]
-        probs = self._pipeline.predict_proba(norm_texts)[:, 1]
+        bin_probs = self._binary_pipeline.predict_proba(norm_texts)[:, 1]
+        rule_matrix = self._rule_pipeline.predict_proba(norm_texts)
+        rule_classes = list(self._rule_pipeline.classes_)
 
-        scores = [
-            TurnPrediction(
-                turn_index=t.turn_index,
-                speaker=t.speaker.value,
-                text=t.text,
-                probability=float(p),
+        scores: list[TurnPrediction] = []
+        for turn, v_prob, r_row in zip(agent_turns, bin_probs, rule_matrix):
+            best_idx = int(r_row.argmax())
+            scores.append(
+                TurnPrediction(
+                    turn_index=turn.turn_index,
+                    speaker=turn.speaker.value,
+                    text=turn.text,
+                    probability=float(v_prob),
+                    predicted_rule_id=str(rule_classes[best_idx]),
+                    rule_probability=float(r_row[best_idx]),
+                )
             )
-            for t, p in zip(agent_turns, probs)
-        ]
+
         top_turn = max(scores, key=lambda s: s.probability)
         return Tier2Result(
             max_probability=top_turn.probability,

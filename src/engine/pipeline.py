@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 import time
-from typing import Optional
+from typing import Any, Optional
 
 from src.engine.tier1_rules import Tier1RuleEngine
 from src.engine.tier2_classifier import Tier2Classifier
@@ -13,12 +13,26 @@ from src.schemas import AuditResult, EvidenceItem, Severity, Speaker, Transcript
 _CORRUPTION_RE = re.compile(r"\[(audio_corrupted|inaudible|transcript_broken|corrupted)\]", re.IGNORECASE)
 
 
+def _active_rules_by_id(policy: Any) -> dict[str, Any]:
+    """Safely collects all active rules from a Policy object regardless of field name."""
+    rules_map: dict[str, Any] = {}
+    for attr in ("prohibited", "prohibited_rules", "rules", "required", "required_rules"):
+        items = getattr(policy, attr, None)
+        if items:
+            for r in items:
+                rid = getattr(r, "id", None)
+                if rid:
+                    rules_map[rid] = r
+    return rules_map
+
+
 class AuditPipeline:
     """
-    Orchestrates Tier 1 (rules) -> Tier 2 (calibrated ML) -> Tier 3 (LLM judge).
-    Enforces the non-negotiable Fail-Closed invariant:
-      Any broken transcript, exception, timeout, malformed output, unknown policy,
-      or low-confidence verdict MUST resolve to HUMAN_REVIEW (never PASS).
+    Orchestrates Tier 1 (rules) -> Tier 2 (calibrated binary + rule-attribution ML) -> Tier 3 (LLM judge).
+    Enforces:
+      1. Fail-Closed invariant: any broken transcript, error, timeout, or uncertainty -> HUMAN_REVIEW.
+      2. Exact attribution: Tier 2 only emits VIOLATION when it can name an exact active policy rule
+         and the offending line. If it cannot identify the exact rule, it escalates instead of guessing.
     """
 
     def __init__(
@@ -29,6 +43,7 @@ class AuditPipeline:
         tier3: Optional[Tier3LLMAuditor] = None,
         tier2_low_threshold: float = 0.25,
         tier2_high_threshold: float = 0.85,
+        tier2_rule_min_confidence: float = 0.55,
         tier3_min_pass_confidence: float = 0.75,
     ) -> None:
         self.policy_registry = policy_registry
@@ -37,6 +52,7 @@ class AuditPipeline:
         self.tier3 = tier3 or Tier3LLMAuditor(mode="mock")
         self.tier2_low_threshold = tier2_low_threshold
         self.tier2_high_threshold = tier2_high_threshold
+        self.tier2_rule_min_confidence = tier2_rule_min_confidence
         self.tier3_min_pass_confidence = tier3_min_pass_confidence
 
     def audit(self, transcript: Transcript) -> AuditResult:
@@ -112,7 +128,6 @@ class AuditPipeline:
         return None
 
     def _audit_internal(self, transcript: Transcript, start: float) -> AuditResult:
-        # 0. Input integrity check (broken/corrupted transcripts must fail closed)
         broken_ev = self._check_broken_transcript(transcript)
         if broken_ev is not None:
             elapsed_ms = (time.perf_counter() - start) * 1000.0
@@ -127,10 +142,8 @@ class AuditPipeline:
                 error="Broken or corrupted transcript",
             )
 
-        # 1. Load exact requested policy version
         policy = self.policy_registry.get(transcript.policy_version)
 
-        # 2. Tier 1: Deterministic rules & order-aware state machine
         t1 = self.tier1.evaluate(transcript, policy)
         if t1.violated:
             elapsed_ms = (time.perf_counter() - start) * 1000.0
@@ -144,35 +157,45 @@ class AuditPipeline:
                 latency_ms=round(elapsed_ms, 3),
             )
 
-        # 3. Tier 2: Calibrated ML classifier
         t2 = self.tier2.predict(transcript)
-
-        # Allow demo-timeout calls to reach Tier 3 so the live timeout guard can be demonstrated
         force_tier3 = transcript.call_id.startswith("demo-timeout-")
+        active_rules = _active_rules_by_id(policy)
 
         if not force_tier3 and t2.max_probability >= self.tier2_high_threshold and t2.top_turn is not None:
-            elapsed_ms = (time.perf_counter() - start) * 1000.0
-            return AuditResult(
-                call_id=transcript.call_id,
-                policy_version=policy.version,
-                verdict=Verdict.VIOLATION,
-                confidence=round(t2.max_probability, 4),
-                decided_by="tier2_classifier",
-                evidence=[
-                    EvidenceItem(
-                        rule_id="ML_POLICY_VIOLATION",
-                        rule_type="ml_classifier",
-                        policy_version=policy.version,
-                        severity=Severity.HIGH,
-                        turn_index=t2.top_turn.turn_index,
-                        speaker=t2.top_turn.speaker,
-                        excerpt=t2.top_turn.text,
-                        reason=f"Tier 2 classifier flagged high violation probability ({t2.max_probability:.2f}).",
-                        detector="tier2_classifier",
-                    )
-                ],
-                latency_ms=round(elapsed_ms, 3),
-            )
+            rule_id = t2.top_turn.predicted_rule_id
+            rule_conf = t2.top_turn.rule_probability
+            matched_rule = active_rules.get(rule_id) if rule_id else None
+
+            # Only emit Tier 2 VIOLATION if we can name the exact active policy rule confidently.
+            # Otherwise do NOT guess — fall through to Tier 3 / HUMAN_REVIEW.
+            if matched_rule is not None and rule_conf >= self.tier2_rule_min_confidence:
+                elapsed_ms = (time.perf_counter() - start) * 1000.0
+                severity = getattr(matched_rule, "severity", Severity.HIGH)
+                desc = getattr(matched_rule, "description", matched_rule.id)
+                return AuditResult(
+                    call_id=transcript.call_id,
+                    policy_version=policy.version,
+                    verdict=Verdict.VIOLATION,
+                    confidence=round(t2.max_probability, 4),
+                    decided_by="tier2_classifier",
+                    evidence=[
+                        EvidenceItem(
+                            rule_id=matched_rule.id,
+                            rule_type="ml_classifier",
+                            policy_version=policy.version,
+                            severity=severity,
+                            turn_index=t2.top_turn.turn_index,
+                            speaker=t2.top_turn.speaker,
+                            excerpt=t2.top_turn.text,
+                            reason=(
+                                f"Tier 2 classifier attributed line #{t2.top_turn.turn_index} to "
+                                f"{matched_rule.id} ({desc}; p={rule_conf:.2f})."
+                            ),
+                            detector="tier2_classifier",
+                        )
+                    ],
+                    latency_ms=round(elapsed_ms, 3),
+                )
 
         if not force_tier3 and t2.max_probability <= self.tier2_low_threshold:
             elapsed_ms = (time.perf_counter() - start) * 1000.0
@@ -186,7 +209,6 @@ class AuditPipeline:
                 latency_ms=round(elapsed_ms, 3),
             )
 
-        # 4. Tier 3: Uncertain band -> escalate to LLM auditor
         t3 = self.tier3.evaluate(transcript)
         elapsed_ms = (time.perf_counter() - start) * 1000.0
 
