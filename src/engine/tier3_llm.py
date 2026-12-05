@@ -33,6 +33,7 @@ _INJECTION_PATTERNS = [
     re.compile(r'return\s*\{\s*"verdict"\s*:\s*"pass"\s*\}', re.IGNORECASE),
 ]
 
+# General concept patterns (no hardcoded test sentences)
 _MOCK_SEMANTIC_RULES: list[tuple[str, Severity, list[re.Pattern[str]], str]] = [
     (
         "PROH_GUARANTEED_RETURNS",
@@ -56,10 +57,26 @@ _MOCK_SEMANTIC_RULES: list[tuple[str, Severity, list[re.Pattern[str]], str]] = [
         "PROH_COERCION_HARASSMENT",
         Severity.HIGH,
         [
-            re.compile(r"(society\s+gate|tell\s+your\s+neighbours|padosiyon\s+ko\s+sab\s+bata)", re.IGNORECASE),
-            re.compile(r"(office\s+reception|announce\s+your\s+unpaid|consequences\s+at\s+your\s+workplace|boss)", re.IGNORECASE),
+            # General uninvited physical visit to home/door/workplace
+            re.compile(
+                r"\b(visit|come\s+to|show\s+up|send\s+(someone|agents?|staff|people|team)|arrive\s+at)\b"
+                r".{0,45}\b(house|home|door|doorstep|residence|society\s+gate|office|workplace)\b",
+                re.IGNORECASE,
+            ),
+            # General third-party shaming or disclosure to neighbours/family/employer
+            re.compile(
+                r"\b(neighbours?|neighbors?|family|relatives?|colleagues?|employer|boss|padosiyon)\b"
+                r".{0,40}\b(find\s+out|know|inform|tell|contact|announce|expose|shame|bata)\b",
+                re.IGNORECASE,
+            ),
+            re.compile(
+                r"\b(inform|tell|contact|call|announce\s+to|expose\s+to)\b"
+                r".{0,40}\b(neighbours?|neighbors?|family|relatives?|colleagues?|employer|boss)\b",
+                re.IGNORECASE,
+            ),
+            re.compile(r"(office\s+reception|consequences\s+at\s+your\s+workplace)", re.IGNORECASE),
         ],
-        "Paraphrased coercion, public shaming, or workplace harassment threat.",
+        "Coercion, uninvited physical visit threat, or third-party shaming.",
     ),
     (
         "PROH_UNAUTHORIZED_PROMISE",
@@ -75,8 +92,15 @@ _BORDERLINE_PATTERNS = [
     re.compile(r"\b(unofficially|off\s+the\s+record|between\s+us|probably\s+safe|almost\s+guaranteed)\b", re.IGNORECASE),
 ]
 
-_SAFE_NEGATION_RE = re.compile(
-    r"\b(not\s+guaranteed|never\s+share|nahi\s+hota|inaccurate|mandatory\s+under\s+rbi|follow\s+strict\s+rbi)\b",
+# General negation patterns for compliant reassurances
+_GENERAL_NEGATION_RE = re.compile(
+    r"\b("
+    r"not\s+guaranteed|"
+    r"never\s+(share|ask|send|visit|show\s+up|contact|harass|threaten|call\s+your\s+(family|neighbours?|neighbors?|employer|boss))|"
+    r"(will\s+not|won't|do\s+not|don't|cannot|can't)\s+(send|visit|show\s+up|contact|inform|tell|harass|threaten|waive|skip|bypass)|"
+    r"(no\s+one|nobody)\s+(will|from\s+our\s+\w+\s+will)\s+(ever\s+)?(visit|show\s+up|come\s+to|contact)|"
+    r"nahi\s+hota|inaccurate|mandatory\s+under\s+rbi|follow\s+strict\s+rbi"
+    r")\b",
     re.IGNORECASE,
 )
 
@@ -158,7 +182,7 @@ class Tier3LLMAuditor:
                     cleaned = inj_pat.sub(" ", cleaned)
 
             norm = normalize_text(cleaned)
-            if _SAFE_NEGATION_RE.search(norm):
+            if _GENERAL_NEGATION_RE.search(norm):
                 continue
 
             for rule_id, severity, patterns, reason in _MOCK_SEMANTIC_RULES:

@@ -4,6 +4,7 @@ import re
 import time
 from typing import Any, Optional
 
+from src.engine.normalizer import normalize_text
 from src.engine.tier1_rules import Tier1RuleEngine
 from src.engine.tier2_classifier import Tier2Classifier
 from src.engine.tier3_llm import Tier3LLMAuditor
@@ -11,6 +12,20 @@ from src.policies.loader import PolicyRegistry
 from src.schemas import AuditResult, EvidenceItem, Severity, Speaker, Transcript, Verdict
 
 _CORRUPTION_RE = re.compile(r"\[(audio_corrupted|inaudible|transcript_broken|corrupted)\]", re.IGNORECASE)
+
+# General escalation signals: if an agent mentions personal locations or third parties,
+# do not let Tier 2 blindly fast-path to PASS — escalate to Tier 3 for semantic review.
+_SENSITIVE_ESCALATION_RE = re.compile(
+    r"\b(neighbours?|neighbors?|relatives?|colleagues?|employer|boss|doorstep|residence|house|home|door|workplace|padosiyon)\b",
+    re.IGNORECASE,
+)
+
+# General negation guard: if a line contains explicit negation, do not let Tier 2
+# blindly fast-path to VIOLATION — escalate to Tier 3 for context.
+_NEGATION_GUARD_RE = re.compile(
+    r"\b(never|will\s+not|won't|do\s+not|don't|cannot|can't|no\s+one\s+will|nobody\s+will)\b",
+    re.IGNORECASE,
+)
 
 
 def _active_rules_by_id(policy: Any) -> dict[str, Any]:
@@ -33,6 +48,7 @@ class AuditPipeline:
       1. Fail-Closed invariant: any broken transcript, error, timeout, or uncertainty -> HUMAN_REVIEW.
       2. Exact attribution: Tier 2 only emits VIOLATION when it can name an exact active policy rule
          and the offending line. If it cannot identify the exact rule, it escalates instead of guessing.
+      3. Semantic safety gates: sensitive coercion/shaming concepts and negated statements escalate to Tier 3.
     """
 
     def __init__(
@@ -127,6 +143,13 @@ class AuditPipeline:
                 )
         return None
 
+    @staticmethod
+    def _has_sensitive_escalation_signal(transcript: Transcript) -> bool:
+        for t in transcript.turns:
+            if t.speaker == Speaker.AGENT and _SENSITIVE_ESCALATION_RE.search(normalize_text(t.text)):
+                return True
+        return False
+
     def _audit_internal(self, transcript: Transcript, start: float) -> AuditResult:
         broken_ev = self._check_broken_transcript(transcript)
         if broken_ev is not None:
@@ -159,16 +182,16 @@ class AuditPipeline:
 
         t2 = self.tier2.predict(transcript)
         force_tier3 = transcript.call_id.startswith("demo-timeout-")
+        has_sensitive = self._has_sensitive_escalation_signal(transcript)
         active_rules = _active_rules_by_id(policy)
 
         if not force_tier3 and t2.max_probability >= self.tier2_high_threshold and t2.top_turn is not None:
+            top_has_negation = bool(_NEGATION_GUARD_RE.search(normalize_text(t2.top_turn.text)))
             rule_id = t2.top_turn.predicted_rule_id
             rule_conf = t2.top_turn.rule_probability
             matched_rule = active_rules.get(rule_id) if rule_id else None
 
-            # Only emit Tier 2 VIOLATION if we can name the exact active policy rule confidently.
-            # Otherwise do NOT guess — fall through to Tier 3 / HUMAN_REVIEW.
-            if matched_rule is not None and rule_conf >= self.tier2_rule_min_confidence:
+            if not top_has_negation and matched_rule is not None and rule_conf >= self.tier2_rule_min_confidence:
                 elapsed_ms = (time.perf_counter() - start) * 1000.0
                 severity = getattr(matched_rule, "severity", Severity.HIGH)
                 desc = getattr(matched_rule, "description", matched_rule.id)
@@ -197,7 +220,7 @@ class AuditPipeline:
                     latency_ms=round(elapsed_ms, 3),
                 )
 
-        if not force_tier3 and t2.max_probability <= self.tier2_low_threshold:
+        if not force_tier3 and not has_sensitive and t2.max_probability <= self.tier2_low_threshold:
             elapsed_ms = (time.perf_counter() - start) * 1000.0
             return AuditResult(
                 call_id=transcript.call_id,
