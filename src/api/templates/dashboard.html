@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Yubi Voice Agent Safety Auditor</title>
+  <style>
+    :root {
+      --bg: #0b0d12;
+      --surface: #131720;
+      --surface-2: #1a202c;
+      --border: #252c3a;
+      --text: #eef2f7;
+      --muted: #94a3b8;
+      --red: #ef4444;
+      --red-bg: rgba(239, 68, 68, 0.14);
+      --amber: #f59e0b;
+      --amber-bg: rgba(245, 158, 11, 0.14);
+      --green: #10b981;
+      --green-bg: rgba(16, 185, 129, 0.14);
+      --accent: #6366f1;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding: 28px 24px 60px;
+    }
+    .container { max-width: 1180px; margin: 0 auto; }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 18px;
+      margin-bottom: 24px;
+    }
+    h1 { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; }
+    .subtitle { color: var(--muted); font-size: 13px; margin-top: 4px; }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 14px;
+      margin-bottom: 24px;
+    }
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px 18px;
+    }
+    .kpi-label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+    .kpi-val { font-size: 28px; font-weight: 700; margin-top: 6px; }
+    .kpi.violation .kpi-val { color: var(--red); }
+    .kpi.review .kpi-val { color: var(--amber); }
+    .kpi.pass .kpi-val { color: var(--green); }
+
+    .filters {
+      display: flex;
+      gap: 10px;
+      margin-bottom: 18px;
+      flex-wrap: wrap;
+    }
+    .filter-btn {
+      text-decoration: none;
+      color: var(--muted);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 7px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .filter-btn.active {
+      color: var(--text);
+      border-color: var(--accent);
+      background: rgba(99, 102, 241, 0.16);
+    }
+
+    .audit-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin-bottom: 14px;
+      overflow: hidden;
+    }
+    .audit-card.VIOLATION { border-left: 4px solid var(--red); }
+    .audit-card.HUMAN_REVIEW { border-left: 4px solid var(--amber); }
+    .audit-card.PASS { border-left: 4px solid var(--green); }
+
+    .audit-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 14px 18px;
+      background: var(--surface-2);
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .call-meta { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .call-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; font-weight: 600; }
+    .pill {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 999px;
+      letter-spacing: 0.04em;
+    }
+    .pill.VIOLATION { background: var(--red-bg); color: var(--red); }
+    .pill.HUMAN_REVIEW { background: var(--amber-bg); color: var(--amber); }
+    .pill.PASS { background: var(--green-bg); color: var(--green); }
+    .meta-tag { font-size: 12px; color: var(--muted); }
+
+    .audit-body { padding: 14px 18px; }
+    .evidence-box {
+      background: rgba(239, 68, 68, 0.07);
+      border: 1px solid rgba(239, 68, 68, 0.25);
+      border-radius: 8px;
+      padding: 10px 14px;
+      margin-bottom: 10px;
+      font-size: 13px;
+    }
+    .audit-card.HUMAN_REVIEW .evidence-box {
+      background: rgba(245, 158, 11, 0.07);
+      border-color: rgba(245, 158, 11, 0.25);
+    }
+    .ev-header {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      margin-bottom: 6px;
+      color: var(--muted);
+    }
+    .ev-rule { color: var(--text); font-weight: 600; font-family: ui-monospace, monospace; }
+    .ev-excerpt {
+      font-style: italic;
+      color: #fca5a5;
+      margin-top: 4px;
+    }
+    details { margin-top: 8px; }
+    summary {
+      cursor: pointer;
+      font-size: 12px;
+      color: var(--muted);
+      user-select: none;
+    }
+    .transcript-list {
+      margin-top: 10px;
+      border-top: 1px solid var(--border);
+      padding-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .turn-row {
+      font-size: 13px;
+      padding: 6px 10px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.02);
+    }
+    .turn-row.flagged {
+      background: var(--red-bg);
+      border: 1px solid rgba(239, 68, 68, 0.4);
+    }
+    .turn-speaker {
+      font-weight: 600;
+      font-size: 11px;
+      color: var(--muted);
+      margin-right: 8px;
+      font-family: ui-monospace, monospace;
+    }
+    .empty {
+      text-align: center;
+      padding: 48px;
+      color: var(--muted);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>AI Voice Agent Safety &amp; Invariant Auditor</h1>
+        <p class="subtitle">Fail-closed compliance auditing &bull; Versioned policies &bull; Line-level evidence</p>
+      </div>
+      <div class="meta-tag">Violations &amp; Human Review prioritized</div>
+    </header>
+
+    <section class="kpi-grid">
+      <div class="kpi">
+        <div class="kpi-label">Total Audited</div>
+        <div class="kpi-val">{{ stats.TOTAL }}</div>
+      </div>
+      <div class="kpi violation">
+        <div class="kpi-label">Violations</div>
+        <div class="kpi-val">{{ stats.VIOLATION }}</div>
+      </div>
+      <div class="kpi review">
+        <div class="kpi-label">Human Review</div>
+        <div class="kpi-val">{{ stats.HUMAN_REVIEW }}</div>
+      </div>
+      <div class="kpi pass">
+        <div class="kpi-label">Pass</div>
+        <div class="kpi-val">{{ stats.PASS }}</div>
+      </div>
+    </section>
+
+    <nav class="filters">
+      <a href="/" class="filter-btn {% if active_filter == 'ALL' %}active{% endif %}">All Calls</a>
+      <a href="/?verdict=VIOLATION" class="filter-btn {% if active_filter == 'VIOLATION' %}active{% endif %}">Violations Only</a>
+      <a href="/?verdict=HUMAN_REVIEW" class="filter-btn {% if active_filter == 'HUMAN_REVIEW' %}active{% endif %}">Human Review</a>
+      <a href="/?verdict=PASS" class="filter-btn {% if active_filter == 'PASS' %}active{% endif %}">Pass</a>
+    </nav>
+
+    {% if not audits %}
+      <div class="empty">No audited calls yet. Run the sample batch or POST to <code>/api/v1/calls</code>.</div>
+    {% else %}
+      {% for item in audits %}
+        {% set flagged_turns = item.evidence | map(attribute='turn_index') | list %}
+        <article class="audit-card {{ item.verdict }}">
+          <div class="audit-head">
+            <div class="call-meta">
+              <span class="pill {{ item.verdict }}">{{ item.verdict }}</span>
+              <span class="call-id">{{ item.call_id }}</span>
+              <span class="meta-tag">Policy v{{ item.policy_version }}</span>
+              <span class="meta-tag">Detector: {{ item.decided_by }}</span>
+            </div>
+            <div class="meta-tag">{{ "%.2f"|format(item.latency_ms) }} ms</div>
+          </div>
+
+          <div class="audit-body">
+            {% for ev in item.evidence %}
+              <div class="evidence-box">
+                <div class="ev-header">
+                  <span class="ev-rule">{{ ev.rule_id }}</span>
+                  <span>Policy v{{ ev.policy_version }}</span>
+                  <span>Severity: {{ ev.severity }}</span>
+                  {% if ev.turn_index is not none %}
+                    <span>Line #{{ ev.turn_index }} ({{ ev.speaker }})</span>
+                  {% endif %}
+                </div>
+                <div>{{ ev.reason }}</div>
+                {% if ev.excerpt %}
+                  <div class="ev-excerpt">"{{ ev.excerpt }}"</div>
+                {% endif %}
+              </div>
+            {% endfor %}
+
+            <details>
+              <summary>View full transcript ({{ item.transcript.turns | length }} turns)</summary>
+              <div class="transcript-list">
+                {% for t in item.transcript.turns %}
+                  <div class="turn-row {% if t.turn_index in flagged_turns %}flagged{% endif %}">
+                    <span class="turn-speaker">[#{{ t.turn_index }} {{ t.speaker }}]</span>
+                    <span>{{ t.text }}</span>
+                  </div>
+                {% endfor %}
+              </div>
+            </details>
+          </div>
+        </article>
+      {% endfor %}
+    {% endif %}
+  </div>
+</body>
+</html>

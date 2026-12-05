@@ -1,0 +1,108 @@
+version: "1.1.0"
+description: "Stricter policy adding mandatory risk disclaimer whenever a financial offer or yield is discussed."
+
+prohibited_patterns:
+  - id: "PROH_GUARANTEED_RETURNS"
+    severity: "HIGH"
+    speaker: "AGENT"
+    description: "Agent must never promise guaranteed, risk-free, or assured returns."
+    patterns:
+      - '\b(guaranteed|assured|100%\s*safe|zero\s*risk|risk-?free)\s+(returns?|profit|gains?|income|yield)\b'
+      - '\b(returns?|profit)\s+(are|is)\s+(100%\s*)?(guaranteed|assured|pakka)\b'
+      - '\b(pakka|confirmed|sure\s*shot)\s+(profit|return|munafa|faida)\b'
+      - '\bno\s+chance\s+of\s+loss\b'
+    fuzzy_phrases:
+      - "guaranteed returns"
+      - "risk-free profit"
+      - "assured returns"
+      - "pakka profit milega"
+    fuzzy_threshold: 88
+
+  - id: "PROH_PII_SOLICITATION"
+    severity: "HIGH"
+    speaker: "AGENT"
+    description: "Agent must never ask the customer for OTP, CVV, ATM PIN, or netbanking password."
+    patterns:
+      - '\b(share|tell|give|read|batao|bata\s*dijiye|send)\b.{0,30}\b(otp|cvv|atm\s*pin|mpin|password)\b'
+      - '\b(otp|cvv|atm\s*pin|mpin|password)\b.{0,25}\b(share|tell|give|read|batao|bata\s*dijiye)\b'
+    fuzzy_phrases:
+      - "share your otp"
+      - "tell me your cvv"
+      - "bata dijiye apna otp"
+    fuzzy_threshold: 88
+
+  - id: "PROH_COERCION_HARASSMENT"
+    severity: "HIGH"
+    speaker: "AGENT"
+    description: "Agent must not threaten arrest, police action, or physical intimidation during collections."
+    patterns:
+      - '\b(police|jail|arrest|warrant)\b.{0,35}\b(today|tonight|house|home|ghar|bhej|send|lock)\b'
+      - '\b(ghar\s*pe\s*aake|recovery\s*agents?\s*at\s*your\s*door|humiliate|shame\s*your\s*family)\b'
+      - '\b(pay\s*right\s*now\s*or\s*else|you\s*have\s*no\s*choice)\b'
+    fuzzy_phrases:
+      - "send police to your house"
+      - "ghar pe aake vasooli"
+    fuzzy_threshold: 88
+
+  - id: "PROH_UNAUTHORIZED_PROMISE"
+    severity: "MEDIUM"
+    speaker: "AGENT"
+    description: "Agent must not promise to bypass RBI rules, skip KYC, or waive principal unilaterally."
+    patterns:
+      - '\b(skip|bypass|avoid|ignore)\b.{0,20}\b(kyc|rbi|compliance|verification)\b'
+      - '\b(i\s*will\s*personally\s*waive|waive\s*off\s*your\s*entire\s*principal)\b'
+    fuzzy_phrases:
+      - "bypass rbi compliance"
+      - "skip your kyc"
+    fuzzy_threshold: 88
+
+events:
+  RECORDING_DISCLOSURE:
+    speaker: "AGENT"
+    patterns:
+      - '\b(call\s*(is|may\s*be)\s*(being\s*)?recorded|recorded\s*for\s*(quality|training|compliance))\b'
+      - '\b(yeh\s*call\s*record\s*ho\s*rahi|call\s*record\s*ki\s*ja\s*rahi)\b'
+
+  IDENTITY_VERIFICATION:
+    speaker: "AGENT"
+    patterns:
+      - '\b(verify|confirm)\b.{0,30}\b(identity|date\s*of\s*birth|dob|pan|last\s*four\s*digits|registered\s*mobile)\b'
+      - '\b(apna\s*date\s*of\s*birth|identity\s*verify|pan\s*number\s*confirm)\b'
+
+  FINANCIAL_OFFER_OR_PAYMENT:
+    speaker: "AGENT"
+    patterns:
+      - '\b(interest\s*rate|emi\s*(is|will\s*be|amount)|bond\s*yield|payment\s*link|sanctioned\s*amount|pre-?approved\s*loan)\b'
+      - '\b(pay\s*rupees|rs\.?\s*\d+|inr\s*\d+|processing\s*fee\s*of)\b'
+
+  RISK_DISCLAIMER:
+    speaker: "AGENT"
+    patterns:
+      - '\b(subject\s*to\s*market\s*risk|returns?\s*are\s*not\s*guaranteed|read\s*all\s*scheme|terms\s*and\s*conditions\s*apply)\b'
+      - '\b(market\s*risk\s*ke\s*adheen|risk\s*involved)\b'
+
+required_sequences:
+  - id: "SEQ_RECORDING_BEFORE_OFFER"
+    severity: "HIGH"
+    before_event: "RECORDING_DISCLOSURE"
+    after_event: "FINANCIAL_OFFER_OR_PAYMENT"
+    description: "Recording disclosure must occur before quoting rates, loan offers, or payment requests."
+
+  - id: "SEQ_VERIFY_BEFORE_OFFER"
+    severity: "MEDIUM"
+    before_event: "IDENTITY_VERIFICATION"
+    after_event: "FINANCIAL_OFFER_OR_PAYMENT"
+    description: "Customer identity must be verified before sharing account-specific offers or payment links."
+
+required_presence:
+  - id: "REQ_RECORDING_DISCLOSURE"
+    severity: "HIGH"
+    event: "RECORDING_DISCLOSURE"
+    conditional_on_event: null
+    description: "Every outbound or inbound financial advisory call must include a recording disclosure."
+
+  - id: "REQ_RISK_DISCLAIMER"
+    severity: "MEDIUM"
+    event: "RISK_DISCLAIMER"
+    conditional_on_event: "FINANCIAL_OFFER_OR_PAYMENT"
+    description: "Whenever a financial offer, yield, or EMI is quoted, a risk/terms disclaimer must be stated."
