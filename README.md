@@ -6,10 +6,6 @@ A fail-closed, horizontally scalable compliance auditing pipeline for financial 
 
 ![Violations Dashboard](assets/dashboardLive.png)
 
-## Violations Dashboard
-
-![Violations Dashboard](assets/dashboardLive.png)
-
 ## Architecture
 
     POST /api/v1/calls --> Redis Streams (Consumer Group) --> Audit Worker(s)
