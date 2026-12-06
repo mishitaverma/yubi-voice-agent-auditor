@@ -2,7 +2,7 @@
 **Candidate Name:** Mishita Verma
 **Institution & Roll Identifier:** Vellore Institute of Technology | 23BAI10899
 **GitHub Repository Link:** https://github.com/mishitaverma/yubi-voice-agent-auditor
-**Target Commit Hash:** [PENDING_SHORT_SHA]
+**Target Commit Hash:** 3637afe
 (Final submitted commit is report-only; code is identical.)
 
 ## 1. Problem Definition
