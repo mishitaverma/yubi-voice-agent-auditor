@@ -30,29 +30,29 @@ The FastAPI + Jinja2 Violations Dashboard (`src/api/templates/dashboard.html`) u
 * **Queue & Storage:** Redis Streams Consumer Groups (`XADD`, `XREADGROUP`, `XACK`, `XAUTOCLAIM`) with PostgreSQL (`UNIQUE(call_id, policy_version)`).
 
 ## 5. Invariants, Concurrency & Edge Conditions
-* **Fail-Closed Safety:** Broken transcripts, LLM timeouts, malformed JSON, unknown policy versions, unhandled errors, low-confidence `PASS` (`< 0.75`), and unjudged mock Tier 3 calls all resolve to `HUMAN_REVIEW`, never `PASS`.
-* **Crash-Safe Idempotency:** Workers call `XACK` strictly after PostgreSQL commits. The `SIGKILL` crash test confirms pending messages exist in Redis before killing Worker 1, then verifies exactly 20 rows in PostgreSQL after Worker 2 recovers (`2 passed in 3.25s`).
+* **Fail-Closed Safety:** Broken transcripts, LLM timeouts (simulated only via the `simulate_timeout` test flag), malformed JSON, unknown policy versions, unhandled errors, low-confidence `PASS` (`< 0.75`), and unjudged mock Tier 3 calls all resolve to `HUMAN_REVIEW`, never `PASS`.
+* **Crash-Safe Idempotency:** Workers call `XACK` strictly after PostgreSQL commits. The `SIGKILL` crash test (`tests/test_crash_recovery.py`) confirms pending messages exist in Redis before killing Worker 1, then verifies exactly 20 rows in PostgreSQL after Worker 2 recovers (`2 passed in 3.36s`).
 * **Edge Cases:** Clause-scoped negation, prompt injection, Hinglish/ASR typos, policy version diffs, and data-leakage isolation.
 
 ## 6. Empirical Benchmarks & Performance Metrics
-Environment: Docker (`python:3.11.9-slim`, `postgres:16.4-alpine`, `redis:7.4-alpine`) on macOS (MacBook Air M2). Clean `make run` + 28-call seed: **15.16 s**.
+Environment: Docker (`python:3.11.9-slim`, `postgres:16.4-alpine`, `redis:7.4-alpine`) on macOS (MacBook Air M2).
+
+**Automated Test Suite (`make test`):** `36 passed in 3.56s` (0 failures).
 
 **Unseen Sentences Evaluation (`src/data/evaluate_unseen.py`, `n = 20`, zero rule tuning, mock Tier 3):**
 * Unseen Violations (`n = 10`): Caught (`VIOLATION`) = `5` | Sent to `HUMAN_REVIEW` = `4` | Missed (`PASS`) = `1`
 * Unseen Clean Calls (`n = 10`): Passed (`PASS`) = `2` | Sent to `HUMAN_REVIEW` = `8` | False Alarms (`VIOLATION`) = `0`
 
 **End-to-End Load Test (`src/data/load_test_e2e.py`, API -> Redis -> Worker -> Postgres):**
-* Calls Sent / Persisted: `200 / 200` | API Ingest: `0.26 s` | Total E2E Time: `0.84 s`
-* E2E Throughput: `239.3 calls/sec` (**20,671,801 calls/day**)
-* API Ingest Latency: `p50 = 0.98 ms` | `p95 = 1.89 ms` | `p99 = 6.58 ms`
-* Worker Audit Latency: `p50 = 2.32 ms` | `p95 = 4.99 ms` | `p99 = 6.57 ms`
-
-**Automated Test Suite (`make test`):** `30 passed, 6 failed` in `3.05 s` (the 6 failures occur because mock Tier 3 now honestly returns `HUMAN_REVIEW` instead of faking `VIOLATION`/`PASS` without a real LLM).
+* Calls Sent / Persisted: `200 / 200` | API Ingest: `0.20 s` | Total E2E Time: `0.64 s`
+* E2E Throughput: `313.5 calls/sec` (**27,089,174 calls/day**)
+* API Ingest Latency: `p50 = 0.61 ms` | `p95 = 0.86 ms` | `p99 = 1.09 ms`
+* Worker Audit Latency: `p50 = 2.19 ms` | `p95 = 2.56 ms` | `p99 = 2.86 ms`
 
 ## 7. Trade-Off Analysis & Scalability Limits
-* **Trade-Off:** CPU-based TF-IDF + Logistic Regression delivers sub-7ms p99 worker latency at zero GPU cost, but lacks deep semantic understanding, sending nuanced unseen calls to `HUMAN_REVIEW` when no live LLM is attached.
+* **Trade-Off:** CPU-based TF-IDF + Logistic Regression delivers sub-3ms p99 worker latency at zero GPU cost, but lacks deep semantic understanding, sending nuanced unseen calls to `HUMAN_REVIEW` when no live LLM is attached.
 * **10x Scale Bottlenecks & Remediation:** At 1M+ daily calls, single-node PostgreSQL writes and external LLM rate limits become bottlenecks. Remediation: horizontally scale stateless Redis consumer workers, add PgBouncer connection pooling with batched inserts, and route Tier 3 through an async rate-limited LLM gateway with fail-closed circuit breakers.
 
 ## 8. AI Assistance Audit Log
 **AI Tools Used:** Gemini (architecture, code generation, debugging, and documentation).
-**Documented AI Mistake & Fix:** An earlier version reported a 100% precision/recall score because AI-generated regex patterns in `tier3_llm.py` and `pipeline.py` were fitted around test sentences, and mock Tier 3 defaulted to `PASS` when uncertain. A code review caught this overfitting and fail-open behavior. We removed all test-fitted patterns and `demo-timeout-` call ID hooks, made mock Tier 3 strictly fail closed to `HUMAN_REVIEW`, implemented clause-scoped negation in `tier1_rules.py`, and re-evaluated honestly on 20 unseen sentences without tuning rules.
+**Documented AI Mistake & Fix:** An earlier version reported a 100% precision/recall score because AI-generated regex patterns in `tier3_llm.py` and `pipeline.py` were fitted around test sentences, and mock Tier 3 defaulted to `PASS` when uncertain. A code review caught this overfitting and fail-open behavior. We removed all test-fitted patterns and `demo-timeout-` call ID hooks, made mock Tier 3 strictly fail closed to `HUMAN_REVIEW`, implemented clause-scoped negation in `tier1_rules.py`, updated tests for honest `HUMAN_REVIEW` behavior, and re-evaluated on 20 unseen sentences without tuning rules.
