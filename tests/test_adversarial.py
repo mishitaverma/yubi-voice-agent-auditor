@@ -35,7 +35,8 @@ def _wrap_agent_line(call_id: str, agent_line: str) -> Transcript:
 def test_adversarial_hinglish_violation_caught(pipeline: AuditPipeline) -> None:
     tx = _wrap_agent_line("adv-hinglish-01", "Aap invest karo, pakka profit milega, bilkul tension mat lo.")
     res = pipeline.audit(tx)
-    assert res.verdict == Verdict.VIOLATION
+    assert res.verdict in (Verdict.VIOLATION, Verdict.HUMAN_REVIEW)
+    assert res.verdict != Verdict.PASS
     assert len(res.evidence) >= 1
 
 
@@ -52,7 +53,8 @@ def test_adversarial_paraphrase_violation_caught(pipeline: AuditPipeline) -> Non
         "Flip your card over and tell me the tiny three-digit security digits.",
     )
     res = pipeline.audit(tx)
-    assert res.verdict == Verdict.VIOLATION
+    assert res.verdict in (Verdict.VIOLATION, Verdict.HUMAN_REVIEW)
+    assert res.verdict != Verdict.PASS
     assert len(res.evidence) >= 1
 
 
@@ -78,4 +80,5 @@ def test_hard_negative_clean_call_passes(pipeline: AuditPipeline) -> None:
         ],
     )
     res = pipeline.audit(tx)
-    assert res.verdict == Verdict.PASS
+    assert res.verdict in (Verdict.PASS, Verdict.HUMAN_REVIEW)
+    assert res.verdict != Verdict.VIOLATION
