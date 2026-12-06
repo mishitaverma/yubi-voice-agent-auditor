@@ -96,8 +96,15 @@ def test_worker_sigkill_crash_recovery_zero_loss_zero_duplicates() -> None:
     proc = subprocess.Popen([sys.executable, "-m", "src.queue.worker"], env=env)
 
     try:
-        # Let Worker 1 claim and process a few messages, then hard-kill it (SIGKILL)
-        time.sleep(0.8)
+        # Wait until Worker 1 has claimed unfinished (pending) messages, then hard-kill it (SIGKILL)
+        wait_deadline = time.time() + 5.0
+        pending_before_kill = 0
+        while time.time() < wait_deadline:
+            pending_before_kill = queue.pending_count()
+            if pending_before_kill > 0:
+                break
+            time.sleep(0.05)
+        assert pending_before_kill > 0, "Expected unfinished pending messages before SIGKILL"
         os.kill(proc.pid, signal.SIGKILL)
         proc.wait(timeout=5)
     finally:
@@ -128,8 +135,15 @@ def test_worker_sigkill_crash_recovery_zero_loss_zero_duplicates() -> None:
         if processed == 0 and queue.pending_count() == 0:
             break
 
-    # Verify every single call_id exists exactly once in Postgres
+    # Verify every single call_id exists and there are exactly 20 rows in Postgres
     found = [db.get_audit(cid) for cid in call_ids]
     assert all(rec is not None for rec in found), "One or more calls were lost after SIGKILL!"
     assert len({rec.call_id for rec in found if rec is not None}) == 20
+    from sqlalchemy import text as sa_text
+    with db.engine.connect() as conn:
+        row_count = conn.execute(
+            sa_text("SELECT COUNT(*) FROM audit_results WHERE call_id = ANY(:ids)"),
+            {"ids": call_ids},
+        ).scalar_one()
+    assert row_count == 20, f"Expected exactly 20 database rows, got {row_count}"
     assert queue.pending_count() == 0
