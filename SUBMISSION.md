@@ -2,7 +2,7 @@
 **Candidate Name:** Mishita Verma
 **Institution & Roll Identifier:** Vellore Institute of Technology | 23BAI10899
 **GitHub Repository Link:** https://github.com/mishitaverma/yubi-voice-agent-auditor
-**Target Commit Hash:** e998592e4facff164cc36feb850591d008deaf83
+**Target Commit Hash:** 40c6f5ec65462e654c07b4a6959f8e2cdf9f0814
 
 ## 1. Problem Definition
 Financial voice agents handling 100,000+ daily calls face strict regulatory risk. Missing a single breach—guaranteed return promises, OTP/CVV solicitation, borrower harassment, or skipped recording disclosures—creates legal liability. Keyword filters break on ASR typos, Hinglish, paraphrases, and negated reassurances, while running an LLM on every call is too slow and expensive. We need a fail-closed, auditable, scalable compliance pipeline.
