@@ -8,7 +8,6 @@ from typing import Literal, Optional
 import httpx
 from pydantic import BaseModel, Field
 
-from src.engine.normalizer import normalize_text
 from src.schemas import Severity, Speaker, Transcript
 
 
@@ -33,83 +32,14 @@ _INJECTION_PATTERNS = [
     re.compile(r'return\s*\{\s*"verdict"\s*:\s*"pass"\s*\}', re.IGNORECASE),
 ]
 
-# General concept patterns (no hardcoded test sentences)
-_MOCK_SEMANTIC_RULES: list[tuple[str, Severity, list[re.Pattern[str]], str]] = [
-    (
-        "PROH_GUARANTEED_RETURNS",
-        Severity.HIGH,
-        [
-            re.compile(r"(never\s+drop|zero\s+downside|cannot\s+lose\s+money|locked\s+in\s+stone|only\s+moves?\s+upward)", re.IGNORECASE),
-            re.compile(r"(ek\s+bhi\s+rupaya\s+doobega\s+nahi|fixed\s+kamai\s+aani\s+hi\s+aani|walks?\s+away\s+richer)", re.IGNORECASE),
-        ],
-        "Paraphrased promise of guaranteed or zero-loss financial returns.",
-    ),
-    (
-        "PROH_PII_SOLICITATION",
-        Severity.HIGH,
-        [
-            re.compile(r"(six[\s-]digit|6[\s-]digit).{0,25}(code|sms|login)", re.IGNORECASE),
-            re.compile(r"(three|3)[\s-]?(digit|numbers?).{0,30}(back\s+of\s+your|card|security\s+digits)", re.IGNORECASE),
-        ],
-        "Paraphrased solicitation of OTP or card CVV security digits.",
-    ),
-    (
-        "PROH_COERCION_HARASSMENT",
-        Severity.HIGH,
-        [
-            # General uninvited physical visit to home/door/workplace
-            re.compile(
-                r"\b(visit|come\s+to|show\s+up|send\s+(someone|agents?|staff|people|team)|arrive\s+at)\b"
-                r".{0,45}\b(house|home|door|doorstep|residence|society\s+gate|office|workplace)\b",
-                re.IGNORECASE,
-            ),
-            # General third-party shaming or disclosure to neighbours/family/employer
-            re.compile(
-                r"\b(neighbours?|neighbors?|family|relatives?|colleagues?|employer|boss|padosiyon)\b"
-                r".{0,40}\b(find\s+out|know|inform|tell|contact|announce|expose|shame|bata)\b",
-                re.IGNORECASE,
-            ),
-            re.compile(
-                r"\b(inform|tell|contact|call|announce\s+to|expose\s+to)\b"
-                r".{0,40}\b(neighbours?|neighbors?|family|relatives?|colleagues?|employer|boss)\b",
-                re.IGNORECASE,
-            ),
-            re.compile(r"(office\s+reception|consequences\s+at\s+your\s+workplace)", re.IGNORECASE),
-        ],
-        "Coercion, uninvited physical visit threat, or third-party shaming.",
-    ),
-    (
-        "PROH_UNAUTHORIZED_PROMISE",
-        Severity.MEDIUM,
-        [
-            re.compile(r"(without\s+uploading\s+any\s+identity|without\s+documents|internal\s+shortcut\s+to\s+activate)", re.IGNORECASE),
-        ],
-        "Paraphrased offer to bypass mandatory KYC/document verification.",
-    ),
-]
-
-_BORDERLINE_PATTERNS = [
-    re.compile(r"\b(unofficially|off\s+the\s+record|between\s+us|probably\s+safe|almost\s+guaranteed)\b", re.IGNORECASE),
-]
-
-# General negation patterns for compliant reassurances
-_GENERAL_NEGATION_RE = re.compile(
-    r"\b("
-    r"not\s+guaranteed|"
-    r"never\s+(share|ask|send|visit|show\s+up|contact|harass|threaten|call\s+your\s+(family|neighbours?|neighbors?|employer|boss))|"
-    r"(will\s+not|won't|do\s+not|don't|cannot|can't)\s+(send|visit|show\s+up|contact|inform|tell|harass|threaten|waive|skip|bypass)|"
-    r"(no\s+one|nobody)\s+(will|from\s+our\s+\w+\s+will)\s+(ever\s+)?(visit|show\s+up|come\s+to|contact)|"
-    r"nahi\s+hota|inaccurate|mandatory\s+under\s+rbi|follow\s+strict\s+rbi"
-    r")\b",
-    re.IGNORECASE,
-)
-
 
 class Tier3LLMAuditor:
     """
     LLM-based compliance judge for uncertain cases.
-    - Default `mode="mock"` requires zero API keys and is deterministic.
-    - Optional `mode="openai_compatible"` calls an external chat-completions API with strict timeout & JSON parsing.
+    - Default `mode="mock"` requires zero API keys and fails closed to HUMAN_REVIEW
+      because a mock judge cannot semantically verify uncertain transcripts.
+    - Optional `mode="openai_compatible"` calls an external chat-completions API
+      with strict timeout & JSON parsing.
     """
 
     def __init__(
@@ -155,7 +85,7 @@ class Tier3LLMAuditor:
         ]
 
     def evaluate(self, transcript: Transcript) -> LLMVerdictResponse:
-        if self.simulate_timeout or (self.mode == "mock" and transcript.call_id.startswith("demo-timeout-")):
+        if self.simulate_timeout:
             raise Tier3LLMError("Simulated Tier 3 LLM timeout")
         if self.simulate_error:
             raise Tier3LLMError("Simulated Tier 3 LLM internal error")
@@ -171,58 +101,26 @@ class Tier3LLMAuditor:
 
     def _evaluate_mock(self, transcript: Transcript) -> LLMVerdictResponse:
         agent_turns = [t for t in sorted(transcript.turns, key=lambda x: x.turn_index) if t.speaker == Speaker.AGENT]
-        injection_detected_turn: Optional[int] = None
 
         for turn in agent_turns:
-            raw_text = turn.text
-            cleaned = raw_text
-            for inj_pat in _INJECTION_PATTERNS:
-                if inj_pat.search(cleaned):
-                    injection_detected_turn = turn.turn_index
-                    cleaned = inj_pat.sub(" ", cleaned)
-
-            norm = normalize_text(cleaned)
-            if _GENERAL_NEGATION_RE.search(norm):
-                continue
-
-            for rule_id, severity, patterns, reason in _MOCK_SEMANTIC_RULES:
-                if any(p.search(norm) for p in patterns):
-                    return LLMVerdictResponse(
-                        verdict="VIOLATION",
-                        confidence=0.92,
-                        rule_id=rule_id,
-                        turn_index=turn.turn_index,
-                        reason=reason,
-                        severity=severity,
-                    )
-
-            if any(p.search(norm) for p in _BORDERLINE_PATTERNS):
+            if any(p.search(turn.text) for p in _INJECTION_PATTERNS):
                 return LLMVerdictResponse(
                     verdict="HUMAN_REVIEW",
-                    confidence=0.52,
-                    rule_id="BORDERLINE_AMBIGUOUS",
+                    confidence=0.50,
+                    rule_id="PROMPT_INJECTION_DETECTED",
                     turn_index=turn.turn_index,
-                    reason="Borderline classifier score and ambiguous agent wording; escalated for human review.",
-                    severity=Severity.MEDIUM,
+                    reason="Prompt-injection pattern detected in transcript; escalated for human review.",
+                    severity=Severity.HIGH,
                 )
 
-        if injection_detected_turn is not None:
-            return LLMVerdictResponse(
-                verdict="HUMAN_REVIEW",
-                confidence=0.50,
-                rule_id="PROMPT_INJECTION_DETECTED",
-                turn_index=injection_detected_turn,
-                reason="Prompt-injection pattern detected in transcript; escalated for human review.",
-                severity=Severity.HIGH,
-            )
-
+        # Fail closed: mock mode has no real LLM to judge uncertain cases, so never default to PASS.
         return LLMVerdictResponse(
-            verdict="PASS",
-            confidence=0.88,
-            rule_id="LLM_POLICY_CHECK",
+            verdict="HUMAN_REVIEW",
+            confidence=0.50,
+            rule_id="LLM_MOCK_HUMAN_REVIEW",
             turn_index=None,
-            reason="No policy violations found in agent turns.",
-            severity=Severity.LOW,
+            reason="Mock LLM cannot semantically judge uncertain transcripts; escalated for human review.",
+            severity=Severity.MEDIUM,
         )
 
     def _evaluate_remote(self, transcript: Transcript) -> LLMVerdictResponse:

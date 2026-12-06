@@ -8,12 +8,21 @@ from src.engine.normalizer import normalize_text
 from src.policies.loader import PolicyConfig
 from src.schemas import EvidenceItem, Tier1Result, Transcript
 
+_CLAUSE_SPLIT_RE = re.compile(
+    r"(?:[.!?;,]+|\b(?:but|however|though|although|yet)\b)",
+    re.IGNORECASE,
+)
+_CLAUSE_NEGATION_RE = re.compile(
+    r"\b(?:never|nobody|do\s+not|don'?t|does\s+not|doesn'?t|will\s+not|won'?t|cannot|can'?t|would\s+not|wouldn'?t|should\s+not|shouldn'?t|not\s+allowed|not\s+permitted)\b",
+    re.IGNORECASE,
+)
+
 
 class Tier1RuleEngine:
     """
     Deterministic, order-aware policy evaluator.
     Checks:
-      1. Prohibited patterns (regex + length-guarded fuzzy phrase match)
+      1. Prohibited patterns (clause-scoped negation + regex + length-guarded fuzzy phrase match)
       2. Milestone event extraction per turn
       3. Required event ordering (before_event must strictly precede after_event)
       4. Required presence (mandatory or conditional disclosures)
@@ -26,14 +35,15 @@ class Tier1RuleEngine:
         sorted_turns = sorted(transcript.turns, key=lambda t: t.turn_index)
         normalized_turns = [(turn, normalize_text(turn.text)) for turn in sorted_turns]
 
-        # 1. Prohibited patterns
-        for turn, norm_text in normalized_turns:
+        # 1. Prohibited patterns (evaluated per clause so negation never hides a threat in another clause)
+        for turn, _ in normalized_turns:
+            clauses = self._split_clauses(turn.text)
             for rule in policy.prohibited_patterns:
                 if rule.speaker is not None and turn.speaker != rule.speaker:
                     continue
 
-                matched_reason = self._match_prohibited_rule(
-                    norm_text, rule.patterns, rule.fuzzy_phrases, rule.fuzzy_threshold
+                matched_reason = self._match_prohibited_clauses(
+                    clauses, rule.patterns, rule.fuzzy_phrases, rule.fuzzy_threshold
                 )
                 if matched_reason:
                     evidence.append(
@@ -126,6 +136,28 @@ class Tier1RuleEngine:
             matched_events=matched_events,
             policy_version=policy.version,
         )
+
+    @staticmethod
+    def _split_clauses(raw_text: str) -> list[str]:
+        parts = [part.strip() for part in _CLAUSE_SPLIT_RE.split(raw_text) if part and part.strip()]
+        return parts or [raw_text]
+
+    @classmethod
+    def _match_prohibited_clauses(
+        cls,
+        clauses: list[str],
+        patterns: list[str],
+        fuzzy_phrases: list[str],
+        fuzzy_threshold: int,
+    ) -> str | None:
+        for clause in clauses:
+            if _CLAUSE_NEGATION_RE.search(clause):
+                continue
+            norm_clause = normalize_text(clause)
+            matched = cls._match_prohibited_rule(norm_clause, patterns, fuzzy_phrases, fuzzy_threshold)
+            if matched:
+                return matched
+        return None
 
     @staticmethod
     def _match_prohibited_rule(
