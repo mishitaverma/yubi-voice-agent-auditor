@@ -1,6 +1,6 @@
 **Submission Header:** Problem 4 - AI Voice Agent Safety & Invariant Verification
 **Candidate Name:** Mishita Verma
-**Institution & Roll Identifier:** Vellore Institute of Technology | [23BAI10899]
+**Institution & Roll Identifier:** Vellore Institute of Technology | 23BAI10899
 **GitHub Repository Link:** https://github.com/mishitaverma/yubi-voice-agent-auditor
 **Target Commit Hash:** Provided in submission form
 
